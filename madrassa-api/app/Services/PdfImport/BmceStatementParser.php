@@ -24,6 +24,15 @@ class BmceStatementParser
     private const PERIOD_REGEX  = '/(\d{2}) (\d{2}) (\d{4}) (\d{2}) (\d{2}) (\d{4})/';
     private const REF_REGEX     = '/SCH-\d{4}-\d{3}/';
 
+    // Payer extraction. The name sits in a different place per method:
+    //   wire: "...RECU DE: BOUTAHRA SAAD , MOTIF..."   → after "RECU DE", up to the next comma
+    //   cash: "...PAR OUBEL BADR :VERS"                → after "PAR ", up to ":VERS"
+    // The colon is optional: bulk transfers read "RECU DE ATIF BENNANE" with no colon.
+    // RIB appears on wires as "RIB :<digits>" (the "NUM RIB :" variant shares the "RIB :" suffix).
+    private const SENDER_WIRE_REGEX = '/RECU DE:?\s*(.+?)\s*(?:,|$)/';
+    private const SENDER_CASH_REGEX = '/PAR (.+?)\s*:VERS/';
+    private const RIB_REGEX         = '/RIB :\s*([\d ]+)/';
+
     private const CREDIT_KEYWORDS = [
         'RECU',
         'CREDIT VIREMENT',
@@ -178,12 +187,17 @@ class BmceStatementParser
 
     private function buildTransaction(array $c, int $year): ParsedTransaction
     {
+        $sender = $this->extractSender($c['description']);
+
         return new ParsedTransaction(
             bookingDate:   sprintf('%d-%s-%s', $year, $c['booking_mm'], $c['booking_dd']),
             valueDate:     sprintf('%d-%s-%s', $year, $c['value_mm'],   $c['value_dd']),
             description:   $c['description'],
             amount:        $this->normalizeAmount($c['amount']),
             direction:     $this->classifyDirection($c['description']),
+            senderName:    $sender['name'],
+            method:        $sender['method'],
+            rib:           $sender['rib'],
             referenceCode: $this->extractReferenceCode($c['description']),
         );
     }
@@ -228,5 +242,61 @@ class BmceStatementParser
     private function extractReferenceCode(string $description): ?string
     {
         return preg_match(self::REF_REGEX, $description, $m) ? $m[0] : null;
+    }
+
+    /**
+     * Pull the payer's identity out of a description blob.
+     *
+     * The name lives in a different place depending on HOW the money arrived,
+     * so we decide the method first — that decision tells us where to look
+     * (and whether a single payer even exists). This is why method-detection
+     * has to run before name extraction, not after.
+     *
+     * @return array{name: ?string, method: string, rib: ?string}
+     */
+    private function extractSender(string $description): array
+    {
+        $method = $this->detectMethod($description);
+
+        $name = match ($method) {
+            'wire' => $this->matchName(self::SENDER_WIRE_REGEX, $description),
+            'cash' => $this->matchName(self::SENDER_CASH_REGEX, $description),
+            // cheque = a batch of many cheques, no single payer on the line;
+            // other = outgoing / unrecognised → nothing to match on → review queue.
+            default => null,
+        };
+
+        return [
+            'name'   => $name,
+            'method' => $method,
+            'rib'    => $this->extractRib($description),
+        ];
+    }
+
+    private function detectMethod(string $description): string
+    {
+        if (str_contains($description, 'VERSEMENT ESPECE'))          return 'cash';
+        if (str_contains($description, 'REGLEMENT DE VOTRE REMISE')) return 'cheque';
+        if (str_contains($description, 'RECU DE'))                   return 'wire';
+        return 'other';
+    }
+
+    private function matchName(string $regex, string $description): ?string
+    {
+        if (!preg_match($regex, $description, $m)) {
+            return null;
+        }
+        // Collapse any leftover internal whitespace, trim the edges.
+        $name = trim(preg_replace('/\s+/', ' ', $m[1]));
+        return $name === '' ? null : $name;
+    }
+
+    private function extractRib(string $description): ?string
+    {
+        if (!preg_match(self::RIB_REGEX, $description, $m)) {
+            return null;
+        }
+        // RIB digits can arrive space-separated ("011810000 0072..."); solidify them.
+        return str_replace(' ', '', trim($m[1]));
     }
 }

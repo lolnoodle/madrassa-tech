@@ -44,17 +44,20 @@ class PdfTestCommand extends Command
         $line('Credit', $verification['printed_credit'], $verification['computed_credit'], $verification['credit_ok']);
         $this->newLine();
 
-        $this->info('=== FIRST 5 TRANSACTIONS ===');
-        foreach (array_slice($result->transactions, 0, 5) as $i => $t) {
+        $this->info('=== CREDITS — payer extraction ===');
+        $credits = array_values(array_filter(
+            $result->transactions,
+            fn ($t) => $t->direction === 'credit',
+        ));
+        foreach ($credits as $i => $t) {
             $this->line(sprintf(
-                "#%d [%s] %s %s  ref=%s",
+                "#%2d [%-6s] %s  name=%-30s rib=%s",
                 $i + 1,
-                $t->direction,
-                $t->bookingDate,
+                $t->method,
                 str_pad($t->amount, 10, ' ', STR_PAD_LEFT),
-                $t->referenceCode ?? '-',
+                $t->senderName ?? '(none → review)',
+                $t->rib ?? '-',
             ));
-            $this->line('    ' . mb_strimwidth($t->description, 0, 100, '...'));
         }
         $this->newLine();
 

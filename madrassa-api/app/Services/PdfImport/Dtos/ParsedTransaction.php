@@ -10,6 +10,9 @@ final class ParsedTransaction
         public readonly string $description,
         public readonly string $amount,
         public readonly string $direction,
+        public readonly ?string $senderName,
+        public readonly string $method,
+        public readonly ?string $rib,
         public readonly ?string $referenceCode,
     ) {}
 
@@ -21,6 +24,9 @@ final class ParsedTransaction
             'description' => $this->description,
             'amount' => $this->amount,
             'direction' => $this->direction,
+            'sender_name' => $this->senderName,
+            'method' => $this->method,
+            'rib' => $this->rib,
             'reference_code' => $this->referenceCode,
         ];
     }

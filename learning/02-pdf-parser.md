@@ -164,6 +164,38 @@ If you can explain those three cleanly, you own this parser — you can defend i
 
 1. Tests: 2-3 Pest/PHPUnit tests using the current BMCE PDF as a fixture. Locks in the current behaviour so future refactors are safe.
 2. Migrations: `bank_transactions`, `import_batches` (see MADRASA-TECH-GUIDE.md §4).
-3. `MatchingService`: reference-code lookup + review queue for the ambiguous cases.
+3. `MatchingService`: **fuzzy name matching** + review queue for the ambiguous cases (NOT reference-code lookup — see Session 2).
 4. HTTP endpoint `POST /api/statements` that accepts a PDF, runs the parser, persists to `bank_transactions` + `import_batches`.
 5. Delete `PdfTestCommand`.
+
+---
+
+# Session 2 — 2026-07-27: payer extraction
+
+## The finding that changes the roadmap
+
+**Zero of 122 real transactions carry a `SCH-YYYY-###` reference code.** The code that CLAUDE.md calls "the primary matching key" does not exist in production data. Parents wire money with only their **name**. So the real matching key is the payer name — extracted from the description blob. `MatchingService` must be built around fuzzy name matching, not code lookup. (`reference_code` extraction stays in the parser but is always null — harmless, don't depend on it.)
+
+## What we built
+
+`extractSender($description)` on the parser, returning `[name, method, rib]`, wired into `buildTransaction` so every `ParsedTransaction` now carries `senderName` (nullable), `method`, `rib`. Three real credit shapes:
+
+| method | line shape | name location |
+|---|---|---|
+| wire | `...RECU DE[:] NAME , MOTIF...` | after `RECU DE`, up to next comma |
+| cash | `VERSEMENT ESPECE ... PAR NAME :VERS` | after `PAR `, up to `:VERS` |
+| cheque | `REGLEMENT DE VOTRE REMISE CHEQUES...` | **none** — batch → review queue |
+
+Result: 39 credits → 31 named payers + 8 cheque batches routed to review. Totals still verify.
+
+## Concepts to be able to re-explain (homework — verified at start of next session)
+
+1. **Method-detection must run before name extraction.** Why? The name sits in a different place per method, so you can't know *where* to look until you know *which shape* the line is. The `match($method)` is that decision made concrete.
+2. **Why `matchName` takes the regex as a parameter** instead of being two methods: wire and cash share identical steps (match, trim, null-if-empty); only the pattern differs. One method, two callers, no duplication.
+3. **Why the totals canary could NOT catch the missing-name bug (#28).** The canary sums *amounts* and compares to printed totals. A missing name changes no amount, so the sums still matched. A checksum only guards what it sums — name quality needs its own hand-check. Two different classes of bug, two different checks.
+4. **Non-greedy `(.+?)`**: stops at the *first* comma so the name doesn't swallow the motif and RIB. Same greed-vs-precision theme as the Session-1 CNSS amount bug.
+
+## What's next (Session 3)
+
+1. `VERS` (outgoing) extraction — same method-first pattern, new shape. Issam flagged this as wanted for later modules.
+2. Then continue the "next session" list above (tests, migrations, MatchingService around fuzzy names).
